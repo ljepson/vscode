@@ -6,11 +6,13 @@
 import '../../../browser/media/sidebarActionButton.css';
 import './media/customizationsToolbar.css';
 import { Codicon } from '../../../../base/common/codicons.js';
+import { RunOnceScheduler } from '../../../../base/common/async.js';
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { ThemeIcon } from '../../../../base/common/themables.js';
 import { localize } from '../../../../nls.js';
 import { Action2, registerAction2 } from '../../../../platform/actions/common/actions.js';
 import { IActionViewItemService } from '../../../../platform/actions/browser/actionViewItemService.js';
+import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { ContextKeyExpr, ContextKeyExpression, IContextKey, IContextKeyService, RawContextKey } from '../../../../platform/contextkey/common/contextkey.js';
 import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
 import { IWorkbenchContribution, registerWorkbenchContribution2, WorkbenchPhase } from '../../../../workbench/common/contributions.js';
@@ -65,6 +67,65 @@ const CUSTOMIZATION_OVERVIEW_ITEM: ICustomizationItemConfig = {
 	label: localize('overview', "Overview"),
 	icon: Codicon.home,
 };
+
+export const LITELLM_USAGE_ITEM: ICustomizationItemConfig = {
+	id: 'sessions.customization.litellmUsage',
+	label: localize('litellmUsage', "LiteLLM Usage"),
+	icon: Codicon.pieChart,
+};
+
+export const LITELLM_STATUS_COMMAND = 'litellmUsageTrackerAgents.getStatus';
+const LITELLM_REFRESH_INTERVAL = 60_000;
+
+export interface ILiteLLMUsageStatus {
+	readonly text: string;
+	readonly level: 'success' | 'warning' | 'error' | 'none';
+	readonly source?: string;
+	readonly description?: string;
+}
+
+interface ILiteLLMUsagePresentation {
+	readonly label: string;
+	readonly icon: ThemeIcon;
+	readonly tooltip: string;
+}
+
+export function getLiteLLMUsagePresentation(status: ILiteLLMUsageStatus | undefined): ILiteLLMUsagePresentation {
+	if (!status?.text) {
+		return {
+			label: localize('litellmUsageUnavailable', "LiteLLM usage unavailable"),
+			icon: Codicon.error,
+			tooltip: localize('litellmUsageUnavailableTooltip', "Install or enable LiteLLM Usage Tracker for Agents, then select to retry."),
+		};
+	}
+
+	let icon: ThemeIcon;
+	switch (status.level) {
+		case 'success':
+			icon = Codicon.passFilled;
+			break;
+		case 'warning':
+			icon = Codicon.warning;
+			break;
+		case 'error':
+			icon = Codicon.error;
+			break;
+		default:
+			icon = Codicon.pieChart;
+	}
+
+	const label = status.text.startsWith('LiteLLM')
+		? status.text
+		: localize('litellmUsageValue', "LiteLLM: {0}", status.text);
+	const description = status.description
+		?? (status.source ? localize('litellmUsageSource', "LiteLLM usage from {0}.", status.source) : localize('litellmUsageDescription', "LiteLLM usage."));
+
+	return {
+		label,
+		icon,
+		tooltip: localize('litellmUsageRefreshTooltip', "{0} Select to refresh.", description),
+	};
+}
 
 export const CUSTOMIZATION_ITEMS: ICustomizationItemConfig[] = [
 	{
@@ -242,6 +303,94 @@ export class CustomizationLinkViewItem extends ActionViewItem {
 	}
 }
 
+export class LiteLLMUsageViewItem extends ActionViewItem {
+
+	private readonly _viewItemDisposables = this._register(new DisposableStore());
+	private readonly _refreshScheduler = this._viewItemDisposables.add(new RunOnceScheduler(() => {
+		void this._refresh();
+	}, LITELLM_REFRESH_INTERVAL));
+	private _button: Button | undefined;
+	private _refreshPromise: Promise<void> | undefined;
+
+	constructor(
+		action: IAction,
+		options: IBaseActionViewItemOptions,
+		@ICommandService private readonly _commandService: ICommandService,
+	) {
+		super(undefined, action, { ...options, icon: false, label: false });
+	}
+
+	protected override getTooltip(): string | undefined {
+		return undefined;
+	}
+
+	override render(container: HTMLElement): void {
+		super.render(container);
+		container.classList.add('customization-link-widget', 'sidebar-action');
+
+		const buttonContainer = append(container, $('.customization-link-button-container'));
+		this._button = this._viewItemDisposables.add(new Button(buttonContainer, {
+			...defaultButtonStyles,
+			secondary: true,
+			title: false,
+			supportIcons: true,
+			buttonSecondaryBackground: 'transparent',
+			buttonSecondaryHoverBackground: undefined,
+			buttonSecondaryForeground: undefined,
+			buttonSecondaryBorder: undefined,
+		}));
+		this._button.element.classList.add('customization-link-button', 'sidebar-action-button');
+		this._renderPresentation({
+			label: localize('litellmUsageLoading', "Loading LiteLLM usage..."),
+			icon: ThemeIcon.modify(Codicon.loading, 'spin'),
+			tooltip: localize('litellmUsageLoadingTooltip', "Loading LiteLLM usage."),
+		});
+
+		this._viewItemDisposables.add(this._button.onDidClick(() => {
+			void this._refresh();
+		}));
+		void this._refresh();
+	}
+
+	private _refresh(): Promise<void> {
+		if (this._refreshPromise) {
+			return this._refreshPromise;
+		}
+
+		this._refreshScheduler.cancel();
+		this._renderPresentation({
+			label: localize('litellmUsageLoading', "Loading LiteLLM usage..."),
+			icon: ThemeIcon.modify(Codicon.loading, 'spin'),
+			tooltip: localize('litellmUsageLoadingTooltip', "Loading LiteLLM usage."),
+		});
+
+		const refreshPromise = this._commandService.executeCommand<ILiteLLMUsageStatus>(LITELLM_STATUS_COMMAND).then(status => {
+			this._renderPresentation(getLiteLLMUsagePresentation(status));
+		}, () => {
+			this._renderPresentation(getLiteLLMUsagePresentation(undefined));
+		});
+		this._refreshPromise = refreshPromise;
+		void refreshPromise.finally(() => {
+			if (this._refreshPromise === refreshPromise) {
+				this._refreshPromise = undefined;
+			}
+			if (!this._viewItemDisposables.isDisposed) {
+				this._refreshScheduler.schedule();
+			}
+		});
+		return refreshPromise;
+	}
+
+	private _renderPresentation(presentation: ILiteLLMUsagePresentation): void {
+		if (!this._button || this._viewItemDisposables.isDisposed) {
+			return;
+		}
+		this._button.label = `$(${presentation.icon.id}) ${presentation.label}`;
+		this._button.element.title = presentation.tooltip;
+		this._button.element.ariaLabel = presentation.tooltip;
+	}
+}
+
 // --- Register actions and view items --- //
 
 export class CustomizationsToolbarContribution extends Disposable implements IWorkbenchContribution {
@@ -279,6 +428,28 @@ export class CustomizationsToolbarContribution extends Disposable implements IWo
 				}
 				const supported = config.section !== AICustomizationManagementSection.HarnessSettings || activeHarness === SessionType.AgentHostCodex;
 				visibilityKeys.get(config.section)!.set(!hidden.has(config.section) && supported);
+			}
+		}));
+
+		this._register(actionViewItemService.register(Menus.SidebarCustomizations, LITELLM_USAGE_ITEM.id, (action, options) => {
+			return instantiationService.createInstance(LiteLLMUsageViewItem, action, options);
+		}, undefined));
+
+		this._register(registerAction2(class extends Action2 {
+			constructor() {
+				super({
+					id: LITELLM_USAGE_ITEM.id,
+					title: LITELLM_USAGE_ITEM.label,
+					menu: {
+						id: Menus.SidebarCustomizations,
+						group: 'navigation',
+						order: -1,
+						when: ChatContextKeys.enabled,
+					}
+				});
+			}
+			override async run(accessor: ServicesAccessor): Promise<void> {
+				await accessor.get(ICommandService).executeCommand(LITELLM_STATUS_COMMAND);
 			}
 		}));
 

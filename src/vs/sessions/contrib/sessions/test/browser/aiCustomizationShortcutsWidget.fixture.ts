@@ -12,6 +12,7 @@ import { Codicon } from '../../../../../base/common/codicons.js';
 import { mock } from '../../../../../base/test/common/mock.js';
 import { IActionViewItemFactory, IActionViewItemService } from '../../../../../platform/actions/browser/actionViewItemService.js';
 import { IMenu, IMenuActionOptions, IMenuService, isIMenuItem, MenuId, MenuItemAction, MenuRegistry, SubmenuItemAction } from '../../../../../platform/actions/common/actions.js';
+import { CommandsRegistry } from '../../../../../platform/commands/common/commands.js';
 import { IMcpServer, IMcpService } from '../../../../../workbench/contrib/mcp/common/mcpTypes.js';
 import { IAgentPluginService } from '../../../../../workbench/contrib/chat/common/plugins/agentPluginService.js';
 import { ILanguageModelToolsService, IToolSet } from '../../../../../workbench/contrib/chat/common/tools/languageModelToolsService.js';
@@ -22,7 +23,7 @@ import { getChatSessionType } from '../../../../../workbench/contrib/chat/common
 import { AICustomizationManagementSection } from '../../../../../workbench/contrib/chat/common/aiCustomizationWorkspaceService.js';
 import { IAICustomizationListItem } from '../../../../../workbench/contrib/chat/browser/aiCustomization/aiCustomizationItemSource.js';
 import { AICustomizationShortcutsWidget } from '../../browser/aiCustomizationShortcutsWidget.js';
-import { CUSTOMIZATION_ITEMS, CustomizationLinkViewItem, ICustomizationItemConfig } from '../../browser/customizationsToolbar.contribution.js';
+import { CUSTOMIZATION_ITEMS, CustomizationLinkViewItem, ICustomizationItemConfig, LITELLM_STATUS_COMMAND, LITELLM_USAGE_ITEM, LiteLLMUsageViewItem } from '../../browser/customizationsToolbar.contribution.js';
 import { IEditorService } from '../../../../../workbench/services/editor/common/editorService.js';
 import { ComponentFixtureContext, createEditorServices, defineComponentFixture, defineThemedFixtureGroup, registerWorkbenchServices } from '../../../../../workbench/test/browser/componentFixtures/fixtureUtils.js';
 import { Menus } from '../../../../browser/menus.js';
@@ -47,7 +48,7 @@ const OVERVIEW_ITEM: ICustomizationItemConfig = {
 	label: 'Overview',
 	icon: Codicon.home,
 };
-const SIDEBAR_ITEMS = [OVERVIEW_ITEM, ...CUSTOMIZATION_ITEMS];
+const SIDEBAR_ITEMS = [LITELLM_USAGE_ITEM, OVERVIEW_ITEM, ...CUSTOMIZATION_ITEMS];
 for (const [index, config] of SIDEBAR_ITEMS.entries()) {
 	menuRegistrations.add(MenuRegistry.appendMenuItem(Menus.SidebarCustomizations, {
 		command: { id: config.id, title: config.label },
@@ -55,6 +56,11 @@ for (const [index, config] of SIDEBAR_ITEMS.entries()) {
 		order: index,
 	}));
 }
+menuRegistrations.add(CommandsRegistry.registerCommand(LITELLM_STATUS_COMMAND, () => ({
+	text: '$25.00 / $100.00 (25%)',
+	level: 'success',
+	source: 'codex',
+})));
 
 // ============================================================================
 // FixtureMenuService — reads from MenuRegistry without context-key filtering
@@ -220,6 +226,9 @@ function renderWidget(ctx: ComponentFixtureContext, options?: { mcpServerCount?:
 	// Register view item factories from the real CustomizationLinkViewItem
 	for (const config of SIDEBAR_ITEMS) {
 		ctx.disposableStore.add(actionViewItemService.register(Menus.SidebarCustomizations, config.id, (action, options) => {
+			if (config.id === LITELLM_USAGE_ITEM.id) {
+				return instantiationService.createInstance(LiteLLMUsageViewItem, action, options);
+			}
 			return instantiationService.createInstance(CustomizationLinkViewItem, action, options, config);
 		}));
 	}
